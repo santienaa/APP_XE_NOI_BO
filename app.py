@@ -146,7 +146,7 @@ DEFAULT_CATEGORIES = [
     {"id": "c7", "parentId": "", "level": 1, "name": "7. Hạng mục khác (Phi kỹ thuật / Pháp lý)", "defaultKm": 0, "defaultMonths": 0, "isAdHoc": "FALSE"},
     {"id": "c7_1", "parentId": "c7", "level": 2, "name": "Thiết bị & Pháp lý", "defaultKm": 0, "defaultMonths": 0, "isAdHoc": "FALSE"},
     {"id": "c7_1_1", "parentId": "c7_1", "level": 3, "name": "Gắn / gia hạn GPS", "defaultKm": 0, "defaultMonths": 12, "isAdHoc": "FALSE"},
-    {"id": "c7_1_2", "parentId": "c7_1", "level": 3, "name": "Phí đăng kiểm", "defaultKm": 0, "defaultMonths": 12, "isAdHoc": "FALSE"},
+    {"id": "c7_1_2", "parentId": "c7_1", "level": 3, "name": "Đăng kiểm", "defaultKm": 0, "defaultMonths": 12, "isAdHoc": "FALSE"},
 ]
 
 DEFAULT_VEHICLES = [
@@ -197,7 +197,7 @@ SCOPES = [
 ]
 
 SHEET_NAMES = {
-    "vehicles": ["id", "licensePlate", "type", "brandModel", "vin", "engineNo", "currentKm", "purchaseDate", "disposalDate", "inspectionDue", "status", "customFields"],
+    "vehicles": ["id", "licensePlate", "type", "brandModel", "vin", "engineNo", "currentKm", "purchaseDate", "disposalDate", "inspectionDue", "fuelNorm", "status", "customFields"],
     "custom_fields": ["id", "label", "type"],
     "categories": ["id", "parentId", "level", "name", "defaultKm", "defaultMonths", "isAdHoc"],
     "logs": ["id", "voucherNo", "vehicleId", "categoryId", "date", "odometer", "intervalKm", "intervalMonths", "nextKm", "nextDate", "cost", "garage", "notes", "createdBy"],
@@ -596,13 +596,13 @@ if choice == "📊 Tổng quan":
         seen.add(key)
         latest = get_latest_log(*key)
         v = get_vehicle(key[0])
-        if not v or v.get("status") == "Đã thanh lý":
-            continue
-        s = eval_status(latest, v)
-        if s["code"] == "overdue": overdue.append((latest, v, s))
-        elif s["code"] == "soon": soon.append((latest, v, s))
-
-    exp_insp = [v for v in active_v if (diff_days_today(v.get("inspectionDue")) or 999) <= 30]
+    exp_insp = []
+    for v in active_v:
+        insp_log = get_latest_log(v["id"], "c7_1_2")
+        due_iso = insp_log.get("nextDate") if insp_log else v.get("inspectionDue", "")
+        d_rem = diff_days_today(due_iso)
+        if d_rem is not None and d_rem <= 30:
+            exp_insp.append(v)
 
     c1, c2, c3, c4 = st.columns(4)
     c1.markdown(f'<div class="kpi-card"><div class="kpi-title">Xe đang hoạt động</div><div class="kpi-val">{len(active_v)}</div></div>', unsafe_allow_html=True)
@@ -634,15 +634,53 @@ elif choice == "🚐 Đội xe (4–45 chỗ)":
     st.title("🚐 Quản lý Đội xe (4–45 chỗ)")
     if vehicles:
         df_v = pd.DataFrame([{
-            "Biển số": v["licensePlate"],
-            "Loại xe": v["type"],
-            "Dòng xe": v.get("brandModel", ""),
-            "Số KM": int(float(v.get("currentKm") or 0)),
-            "Hạn đăng kiểm": fmt_date_vn(v.get("inspectionDue", "")),
-            "Trạng thái": v.get("status", ""),
+            "BIỂN SỐ XE": v.get("licensePlate", ""),
+            "NHÃN HIỆU / DÒNG XE": v.get("brandModel", ""),
+            "SỐ KHUNG": v.get("vin", ""),
+            "SỐ MÁY": v.get("engineNo", ""),
+            "NGÀY MUA MỚI": fmt_date_vn(v.get("purchaseDate", "")),
+            "NGÀY THANH LÝ": fmt_date_vn(v.get("disposalDate", "")) if v.get("disposalDate") else "",
+            "ĐỊNH MỨC NHIÊN LIỆU": v.get("fuelNorm", ""),
+            "Trạng thái": v.get("status", "Đang hoạt động"),
             **{cf["label"]: json.loads(v.get("customFields") or "{}").get(cf["id"], "") for cf in custom_fields},
         } for v in vehicles])
         st.dataframe(df_v, use_container_width=True, hide_index=True)
+
+    # Cập nhật giá trị chỉ số mở rộng (droplist từ Danh mục) & định mức nhiên liệu cho xe hiện có
+    if USER["can_edit"] and vehicles:
+        with st.expander("✏️ Cập nhật nhanh thông tin & chỉ số mở rộng (chọn droplist từ Danh mục)", expanded=False):
+            sel_edit_plate = st.selectbox("Chọn xe cần cập nhật", [v["licensePlate"] for v in vehicles], key="edit_veh_sel")
+            ev = next(v for v in vehicles if v["licensePlate"] == sel_edit_plate)
+            ev_cf = json.loads(ev.get("customFields") or "{}")
+            with st.form("edit_veh_cf_form"):
+                new_fuel = st.text_input("ĐỊNH MỨC NHIÊN LIỆU (VD: 10L/100km)", value=str(ev.get("fuelNorm", "")))
+                new_status = st.selectbox(
+                    "Trạng thái xe",
+                    ["Đang hoạt động", "Đang bảo dưỡng", "Đã thanh lý"],
+                    index=["Đang hoạt động", "Đang bảo dưỡng", "Đã thanh lý"].index(ev.get("status", "Đang hoạt động"))
+                    if ev.get("status", "Đang hoạt động") in ["Đang hoạt động", "Đang bảo dưỡng", "Đã thanh lý"] else 0,
+                )
+                updated_cf = dict(ev_cf)
+                for cf in custom_fields:
+                    opts = get_catalog_options(cf["label"])
+                    cur_val = str(ev_cf.get(cf["id"], ""))
+                    if opts:
+                        all_opts = [""] + opts
+                        idx = all_opts.index(cur_val) if cur_val in all_opts else 0
+                        updated_cf[cf["id"]] = st.selectbox(f"{cf['label']} (Danh mục)", all_opts, index=idx, key=f"ed_cf_{ev['id']}_{cf['id']}")
+                    else:
+                        updated_cf[cf["id"]] = st.text_input(cf["label"], value=cur_val, key=f"ed_cf_{ev['id']}_{cf['id']}")
+                if st.form_submit_button("💾 Lưu cập nhật", type="primary"):
+                    ev["fuelNorm"] = new_fuel.strip()
+                    ev["status"] = new_status
+                    if new_status == "Đã thanh lý" and not ev.get("disposalDate"):
+                        ev["disposalDate"] = str(date.today())
+                    elif new_status != "Đã thanh lý":
+                        ev["disposalDate"] = ""
+                    ev["customFields"] = json.dumps(updated_cf, ensure_ascii=False)
+                    save_table("vehicles", vehicles)
+                    st.success(f"Đã cập nhật thông tin xe {sel_edit_plate}!")
+                    st.rerun()
 
     if USER["can_create"]:
         with st.expander("➕ Thêm xe mới", expanded=False):
@@ -652,12 +690,13 @@ elif choice == "🚐 Đội xe (4–45 chỗ)":
                     plate = st.text_input("Biển số xe *").upper().strip()
                     vtype = st.selectbox("Loại xe / Số chỗ", ["4 chỗ", "7 chỗ", "16 chỗ", "29 chỗ", "45 chỗ"])
                     model = st.text_input("Nhãn hiệu / Dòng xe")
+                    fuel_norm = st.text_input("Định mức nhiên liệu (VD: 10L/100km)")
                     km = st.number_input("Số KM hiện tại", min_value=0, value=0)
                 with col_f2:
                     vin = st.text_input("Số khung (VIN)").upper().strip()
                     eng = st.text_input("Số máy").upper().strip()
                     p_date = st.date_input("Ngày mua mới", value=date.today())
-                    i_date = st.date_input("Hạn đăng kiểm", value=date.today() + relativedelta(years=1))
+                    st.caption("Ngày thanh lý sẽ để trống khi xe đang hoạt động.")
                 cf_vals = {}
                 for cf in custom_fields:
                     opts = get_catalog_options(cf["label"])
@@ -677,7 +716,8 @@ elif choice == "🚐 Đội xe (4–45 chỗ)":
                         "licensePlate": plate, "type": vtype, "brandModel": model,
                         "vin": vin, "engineNo": eng, "currentKm": km,
                         "purchaseDate": str(p_date), "disposalDate": "",
-                        "inspectionDue": str(i_date), "status": "Đang hoạt động",
+                        "inspectionDue": "", "fuelNorm": fuel_norm.strip(),
+                        "status": "Đang hoạt động",
                         "customFields": json.dumps(cf_vals, ensure_ascii=False),
                     })
                     save_table("vehicles", vehicles)
@@ -946,7 +986,7 @@ elif choice == "⚙️ Cài đặt & Import/Export":
     sample_row = {
         "BienSo": "51A-888.99", "LoaiXe": "4 chỗ", "DongXe": "Mazda 3", "SoKM": 12000,
         "SoKhung": "RL0MZ123456", "SoMay": "SKY-9988", "NgayMua": "2024-01-10",
-        "HanDangKiem": "2027-01-10", "NgayThanhLy": "", "TrangThai": "Đang hoạt động",
+        "NgayThanhLy": "", "DinhMucNhienLieu": "7.5L/100km", "TrangThai": "Đang hoạt động",
         **{cf["label"]: "" for cf in custom_fields},
     }
     buf = BytesIO()
@@ -981,6 +1021,7 @@ elif choice == "⚙️ Cài đặt & Import/Export":
                         "purchaseDate": str(r.get("NgayMua", ""))[:10],
                         "disposalDate": str(r.get("NgayThanhLy", ""))[:10],
                         "inspectionDue": str(r.get("HanDangKiem", ""))[:10],
+                        "fuelNorm": str(r.get("DinhMucNhienLieu", "")),
                         "status": str(r.get("TrangThai", "Đang hoạt động")) or "Đang hoạt động",
                         "customFields": json.dumps(cf_map, ensure_ascii=False),
                     })
