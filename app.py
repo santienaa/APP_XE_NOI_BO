@@ -203,10 +203,18 @@ SHEET_NAMES = {
     "logs": ["id", "voucherNo", "vehicleId", "categoryId", "date", "odometer", "intervalKm", "intervalMonths", "nextKm", "nextDate", "cost", "garage", "notes", "createdBy"],
     "vouchers": ["voucherNo", "vehicleId", "driverName", "date", "time", "odometer", "garage", "notes", "content", "totalCost", "itemsJson", "createdBy"],
     "users": ["email", "name", "password_hash", "role", "can_view", "can_create", "can_edit", "can_admin", "active"],
+    "catalogs": ["id", "group", "code", "name", "note"],
 }
 
+DEFAULT_CATALOGS = [
+    {"id": "cat_drv_1", "group": "Tài xế", "code": "TX01", "name": "Nguyễn Văn An", "note": "0901234567 - Hạng D"},
+    {"id": "cat_drv_2", "group": "Tài xế", "code": "TX02", "name": "Trần Minh Bình", "note": "0912345678 - Hạng E"},
+    {"id": "cat_drv_3", "group": "Tài xế", "code": "TX03", "name": "Lê Hoàng Cường", "note": "0987654321 - Hạng E"},
+]
+
+@st.cache_resource(show_spinner=False)
 def get_gsheet_client():
-    """Khởi tạo kết nối gspread từ st.secrets['gcp_service_account']."""
+    """Khởi tạo kết nối gspread từ st.secrets['gcp_service_account'] và cache lại."""
     if not HAS_GSPREAD:
         return None, None
     try:
@@ -233,24 +241,33 @@ def ensure_worksheet(sh, name, headers, defaults=None):
             ws.append_rows(rows)
     return ws
 
-def load_all_data():
-    """Đọc toàn bộ bảng dữ liệu từ Google Sheets (hoặc session demo)."""
+@st.cache_data(ttl=120, show_spinner=False)
+def _load_gsheet_cached():
+    """Cache dữ liệu Google Sheets trong 120 giây để chuyển tab/bấm nút cực mượt."""
     _, sh = get_gsheet_client()
-    if sh is not None:
-        defaults_map = {
-            "vehicles": DEFAULT_VEHICLES,
-            "custom_fields": DEFAULT_CUSTOM_FIELDS,
-            "categories": DEFAULT_CATEGORIES,
-            "logs": DEFAULT_LOGS,
-            "vouchers": [],
-            "users": DEFAULT_USERS,
-        }
-        data = {}
-        for sname, headers in SHEET_NAMES.items():
-            ws = ensure_worksheet(sh, sname, headers, defaults_map.get(sname, []))
-            data[sname] = ws.get_all_records()
-        data["_mode"] = "gsheet"
-        return data
+    if sh is None:
+        return None
+    defaults_map = {
+        "vehicles": DEFAULT_VEHICLES,
+        "custom_fields": DEFAULT_CUSTOM_FIELDS,
+        "categories": DEFAULT_CATEGORIES,
+        "logs": DEFAULT_LOGS,
+        "vouchers": [],
+        "users": DEFAULT_USERS,
+        "catalogs": DEFAULT_CATALOGS,
+    }
+    data = {}
+    for sname, headers in SHEET_NAMES.items():
+        ws = ensure_worksheet(sh, sname, headers, defaults_map.get(sname, []))
+        data[sname] = ws.get_all_records()
+    data["_mode"] = "gsheet"
+    return data
+
+def load_all_data():
+    """Đọc toàn bộ bảng dữ liệu từ cache Google Sheets (hoặc session demo)."""
+    cached = _load_gsheet_cached()
+    if cached is not None:
+        return cached
 
     # Fallback Demo mode (trong bộ nhớ phiên làm việc nếu chưa cấu hình secrets)
     if "demo_db" not in st.session_state:
@@ -261,12 +278,13 @@ def load_all_data():
             "logs": [dict(x) for x in DEFAULT_LOGS],
             "vouchers": [],
             "users": [dict(x) for x in DEFAULT_USERS],
+            "catalogs": [dict(x) for x in DEFAULT_CATALOGS],
             "_mode": "demo",
         }
     return st.session_state.demo_db
 
 def save_table(name: str, records: list):
-    """Ghi đè toàn bộ 1 sheet (hoặc bảng demo) một cách an toàn."""
+    """Ghi đè toàn bộ 1 sheet (hoặc bảng demo) và làm mới cache ngay lập tức."""
     headers = SHEET_NAMES[name]
     _, sh = get_gsheet_client()
     if sh is not None:
@@ -274,6 +292,7 @@ def save_table(name: str, records: list):
         ws.clear()
         rows = [headers] + [[str(r.get(h, "")) for h in headers] for r in records]
         ws.update(values=rows, range_name="A1")
+        _load_gsheet_cached.clear()
     else:
         st.session_state.demo_db[name] = records
 
@@ -503,6 +522,7 @@ with st.sidebar:
         "🌳 Cây phụ tùng & Bảo dưỡng",
         "📝 Lập phiếu bảo dưỡng",
         "📋 Lịch sử & In phiếu",
+        "📚 Danh mục",
         "⚙️ Cài đặt & Import/Export",
     ]
     if USER["can_admin"]:
@@ -512,6 +532,7 @@ with st.sidebar:
     st.divider()
     st.caption("Nguồn dữ liệu: " + ("🟢 Google Sheets" if is_gsheet else "🟡 Demo nội bộ"))
     if st.button("🔄 Làm mới dữ liệu", use_container_width=True):
+        _load_gsheet_cached.clear()
         st.rerun()
     if st.button("🚪 Đăng xuất", use_container_width=True):
         st.session_state.user = None
@@ -523,13 +544,29 @@ categories = db["categories"]
 logs = db["logs"]
 vouchers = db["vouchers"]
 users_list = db["users"]
-
-def get_vehicle(vid):
-    return next((v for v in vehicles if str(v.get("id")) == str(vid)), None)
+catalogs = db.get("catalogs", [])
 
 def get_cat_name(cid):
     c = next((x for x in categories if str(x.get("id")) == str(cid)), None)
     return c["name"] if c else "Hạng mục khác"
+
+def get_catalog_options(label: str) -> list:
+    """Lấy danh sách giá trị từ tab Danh mục khớp với tên chỉ số xe (VD: Tài xế phụ trách -> nhóm Tài xế)."""
+    lbl_low = str(label).strip().lower()
+    matched = []
+    for x in catalogs:
+        grp = str(x.get("group", "")).strip()
+        grp_low = grp.lower()
+        name = str(x.get("name", "")).strip()
+        if not name:
+            continue
+        if grp_low == lbl_low or (lbl_low and grp_low and (grp_low in lbl_low or lbl_low in grp_low)):
+            if name not in matched:
+                matched.append(name)
+    return matched
+
+def get_vehicle(vid):
+    return next((v for v in vehicles if str(v.get("id")) == str(vid)), None)
 
 def get_latest_log(vid, cid, before_date=None):
     lst = [
@@ -622,7 +659,14 @@ elif choice == "🚐 Đội xe (4–45 chỗ)":
                     i_date = st.date_input("Hạn đăng kiểm", value=date.today() + relativedelta(years=1))
                     cf_vals = {}
                     for cf in custom_fields:
-                        if cf["type"] == "date":
+                        opts = get_catalog_options(cf["label"])
+                        if opts:
+                            cf_vals[cf["id"]] = st.selectbox(
+                                f"{cf['label']} (chọn từ Danh mục)",
+                                [""] + opts,
+                                key=f"new_cf_{cf['id']}",
+                            )
+                        elif cf["type"] == "date":
                             cf_vals[cf["id"]] = str(st.date_input(cf["label"], value=date.today(), key=f"new_cf_{cf['id']}"))
                         else:
                             cf_vals[cf["id"]] = st.text_input(cf["label"], key=f"new_cf_{cf['id']}")
@@ -703,7 +747,13 @@ elif choice == "📝 Lập phiếu bảo dưỡng":
         sel_v = v_map[st.selectbox("Chọn xe *", list(v_map.keys()))]
     with col2:
         driver_default = json.loads(sel_v.get("customFields") or "{}").get("cf_driver", "")
-        driver_name = st.text_input("Họ và tên lái xe", value=driver_default)
+        driver_opts = get_catalog_options("Tài xế")
+        if driver_opts:
+            opts_with_empty = [""] + driver_opts
+            def_idx = opts_with_empty.index(driver_default) if driver_default in opts_with_empty else 0
+            driver_name = st.selectbox("Họ và tên lái xe (từ Danh mục)", opts_with_empty, index=def_idx)
+        else:
+            driver_name = st.text_input("Họ và tên lái xe", value=driver_default)
     with col3:
         odo = st.number_input("Số KM lúc thực hiện *", min_value=0, value=int(float(sel_v.get("currentKm") or 0)))
 
@@ -875,7 +925,7 @@ elif choice == "⚙️ Cài đặt & Import/Export":
                 st.rerun()
 
     st.divider()
-    st.subheader("📥 Tải file mẫu Excel (.xlsx) đồng bộ đủ chỉ số xe")
+    st.subheader("📥 Tải file mẫu Excel (.xlsx) & Import đồng bộ đủ chỉ số xe")
     sample_row = {
         "BienSo": "51A-888.99", "LoaiXe": "4 chỗ", "DongXe": "Mazda 3", "SoKM": 12000,
         "SoKhung": "RL0MZ123456", "SoMay": "SKY-9988", "NgayMua": "2024-01-10",
@@ -892,37 +942,94 @@ elif choice == "⚙️ Cài đặt & Import/Export":
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
-# ---------- 6.7 QUẢN LÝ TÀI KHOẢN & PHÂN QUYỀN ----------
-elif choice == "👥 Quản lý tài khoản & Phân quyền":
-    st.title("👥 Quản lý tài khoản & Phân quyền (Admin)")
-    st.dataframe(pd.DataFrame([{
-        "Email": u["email"], "Họ tên": u.get("name", ""), "Vai trò": u.get("role", ""),
-        "Xem": to_bool(u.get("can_view")), "Tạo": to_bool(u.get("can_create")),
-        "Sửa": to_bool(u.get("can_edit")), "Admin": to_bool(u.get("can_admin")),
-        "Hoạt động": to_bool(u.get("active", "TRUE")),
-    } for u in users_list]), use_container_width=True, hide_index=True)
-
-    with st.expander("➕ Thêm tài khoản mới"):
-        with st.form("add_user_form"):
-            u_email = st.text_input("Email *").strip().lower()
-            u_name = st.text_input("Họ và tên *")
-            u_pw = st.text_input("Mật khẩu khởi tạo *", type="password", value="123456")
-            u_role = st.selectbox("Vai trò", ["Lái xe", "Kỹ thuật", "Chỉ xem", "Admin"])
-            p1, p2, p3, p4 = st.columns(4)
-            pv = p1.checkbox("Quyền Xem", value=True)
-            pc = p2.checkbox("Quyền Tạo", value=True)
-            pe = p3.checkbox("Quyền Sửa", value=(u_role in ("Kỹ thuật", "Admin")))
-            pa = p4.checkbox("Quyền Admin", value=(u_role == "Admin"))
-            if st.form_submit_button("Tạo tài khoản", type="primary") and u_email and u_pw:
-                if any(str(x["email"]).lower() == u_email for x in users_list):
-                    st.error("Email này đã tồn tại!")
-                else:
-                    users_list.append({
-                        "email": u_email, "name": u_name, "password_hash": hash_pw(u_pw),
-                        "role": u_role, "can_view": "TRUE" if pv else "FALSE",
-                        "can_create": "TRUE" if pc else "FALSE", "can_edit": "TRUE" if pe else "FALSE",
-                        "can_admin": "TRUE" if pa else "FALSE", "active": "TRUE",
+    if USER["can_create"]:
+        uploaded_xlsx = st.file_uploader("📤 Import file Excel đã điền (sheet DanhSachXe)", type=["xlsx", "xls"])
+        if uploaded_xlsx and st.button("Xác nhận Import dữ liệu", type="primary"):
+            try:
+                df_imp = pd.read_excel(uploaded_xlsx, sheet_name="DanhSachXe").fillna("")
+                added = 0
+                for _, r in df_imp.iterrows():
+                    plate = str(r.get("BienSo", "")).strip().upper()
+                    if not plate or any(str(v.get("licensePlate", "")).upper() == plate for v in vehicles):
+                        continue
+                    cf_map = {cf["id"]: str(r.get(cf["label"], "")) for cf in custom_fields if cf["label"] in df_imp.columns}
+                    vehicles.append({
+                        "id": "v_" + uuid.uuid4().hex[:8],
+                        "licensePlate": plate,
+                        "type": str(r.get("LoaiXe", "7 chỗ")),
+                        "brandModel": str(r.get("DongXe", "")),
+                        "vin": str(r.get("SoKhung", "")).upper(),
+                        "engineNo": str(r.get("SoMay", "")).upper(),
+                        "currentKm": int(float(r.get("SoKM") or 0)),
+                        "purchaseDate": str(r.get("NgayMua", ""))[:10],
+                        "disposalDate": str(r.get("NgayThanhLy", ""))[:10],
+                        "inspectionDue": str(r.get("HanDangKiem", ""))[:10],
+                        "status": str(r.get("TrangThai", "Đang hoạt động")) or "Đang hoạt động",
+                        "customFields": json.dumps(cf_map, ensure_ascii=False),
                     })
-                    save_table("users", users_list)
-                    st.success(f"Đã tạo tài khoản {u_email}!")
-                    st.rerun()
+                    added += 1
+                save_table("vehicles", vehicles)
+                st.success(f"✅ Đã import thành công {added} xe mới (bao gồm đầy đủ chỉ số tùy chỉnh)!")
+                st.rerun()
+            except Exception as e:
+                st.error(f"Lỗi đọc file Excel: {e}")
+
+# ---------- 6.6B DANH MỤC (TÀI XẾ & CÁC DANH MỤC TÙY CHỈNH) ----------
+elif choice == "📚 Danh mục":
+    st.title("📚 Quản lý Danh mục dùng chung")
+    st.caption("Quản lý Danh mục tài xế và tự tạo thêm các danh mục khác tương ứng với các chỉ số của xe.")
+
+    existing_groups = list(dict.fromkeys(["Tài xế"] + [str(x.get("group", "")).strip() for x in catalogs if x.get("group")] + [cf["label"] for cf in custom_fields]))
+    sel_group = st.selectbox("Chọn nhóm danh mục", existing_groups)
+
+    filtered_cats = [x for x in catalogs if str(x.get("group", "")).strip() == sel_group]
+    if filtered_cats:
+        st.dataframe(
+            pd.DataFrame([{
+                "Mã": x.get("code", ""),
+                "Tên / Giá trị": x.get("name", ""),
+                "Ghi chú": x.get("note", ""),
+            } for x in filtered_cats]),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info(f"Chưa có dữ liệu nào trong danh mục **{sel_group}**.")
+
+    if USER["can_create"] or USER["can_edit"]:
+        col_c1, col_c2 = st.columns(2)
+        with col_c1:
+            with st.expander(f"➕ Thêm mục mới vào '{sel_group}'", expanded=True):
+                with st.form("add_catalog_item_form"):
+                    c_code = st.text_input("Mã (tùy chọn)", placeholder="VD: TX04")
+                    c_name = st.text_input("Tên / Giá trị *")
+                    c_note = st.text_input("Ghi chú (SĐT, Hạng bằng, mô tả...)")
+                    if st.form_submit_button("Lưu vào danh mục", type="primary") and c_name.strip():
+                        catalogs.append({
+                            "id": "cat_" + uuid.uuid4().hex[:6],
+                            "group": sel_group,
+                            "code": c_code.strip(),
+                            "name": c_name.strip(),
+                            "note": c_note.strip(),
+                        })
+                        save_table("catalogs", catalogs)
+                        st.success(f"Đã thêm '{c_name.strip()}' vào danh mục {sel_group}!")
+                        st.rerun()
+        with col_c2:
+            with st.expander("🗂️ Tạo nhóm danh mục mới", expanded=False):
+                with st.form("add_new_catalog_group_form"):
+                    new_grp = st.text_input("Tên nhóm danh mục mới (VD: Đơn vị quản lý, Định mức nhiên liệu...)")
+                    first_val = st.text_input("Giá trị đầu tiên *")
+                    if st.form_submit_button("Tạo nhóm mới") and new_grp.strip() and first_val.strip():
+                        catalogs.append({
+                            "id": "cat_" + uuid.uuid4().hex[:6],
+                            "group": new_grp.strip(),
+                            "code": "",
+                            "name": first_val.strip(),
+                            "note": "",
+                        })
+                        save_table("catalogs", catalogs)
+                        st.success(f"Đã tạo nhóm danh mục '{new_grp.strip()}'!")
+                        st.rerun()
+    else:
+        st.caption("🔒 Bạn chỉ có quyền xem danh mục.")
