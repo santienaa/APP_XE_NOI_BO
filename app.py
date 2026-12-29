@@ -210,7 +210,21 @@ DEFAULT_CATALOGS = [
     {"id": "cat_drv_1", "group": "Tài xế", "code": "TX01", "name": "Nguyễn Văn An", "note": "0901234567 - Hạng D"},
     {"id": "cat_drv_2", "group": "Tài xế", "code": "TX02", "name": "Trần Minh Bình", "note": "0912345678 - Hạng E"},
     {"id": "cat_drv_3", "group": "Tài xế", "code": "TX03", "name": "Lê Hoàng Cường", "note": "0987654321 - Hạng E"},
+    {"id": "cat_gar_1", "group": "Gara", "code": "GR01", "name": "Xưởng nội bộ", "note": "Bảo dưỡng định kỳ nội bộ"},
+    {"id": "cat_gar_2", "group": "Gara", "code": "GR02", "name": "Toyota An Sương", "note": "Đại lý chính hãng"},
+    {"id": "cat_gar_3", "group": "Gara", "code": "GR03", "name": "Ford Bến Thành", "note": "Đại lý chính hãng"},
 ]
+
+def safe_plate_text(val) -> str:
+    """Chuẩn hóa biển số về dạng text thuần túy, tránh lỗi số khoa học / inf."""
+    if val is None:
+        return ""
+    s = str(val).strip()
+    if s.startswith("'"):
+        s = s[1:].strip()
+    if s.lower() in ("nan", "none", "null", "inf", "-inf"):
+        return ""
+    return s
 
 @st.cache_resource(show_spinner=False)
 def get_gsheet_client():
@@ -259,7 +273,20 @@ def _load_gsheet_cached():
     data = {}
     for sname, headers in SHEET_NAMES.items():
         ws = ensure_worksheet(sh, sname, headers, defaults_map.get(sname, []))
-        data[sname] = ws.get_all_records()
+        vals = ws.get_all_values()
+        if not vals:
+            records = []
+        else:
+            hdrs = vals[0]
+            records = []
+            for row in vals[1:]:
+                if not any(cell.strip() for cell in row):
+                    continue
+                rec = {hdrs[i]: (row[i] if i < len(hdrs) else "") for i in range(len(hdrs))}
+                if sname == "vehicles" and "licensePlate" in rec:
+                    rec["licensePlate"] = safe_plate_text(rec["licensePlate"])
+                records.append(rec)
+        data[sname] = records
     data["_mode"] = "gsheet"
     return data
 
@@ -269,7 +296,6 @@ def load_all_data():
     if cached is not None:
         return cached
 
-    # Fallback Demo mode (trong bộ nhớ phiên làm việc nếu chưa cấu hình secrets)
     if "demo_db" not in st.session_state:
         st.session_state.demo_db = {
             "vehicles": [dict(x) for x in DEFAULT_VEHICLES],
@@ -290,8 +316,20 @@ def save_table(name: str, records: list):
     if sh is not None:
         ws = ensure_worksheet(sh, name, headers)
         ws.clear()
-        rows = [headers] + [[str(r.get(h, "")) for h in headers] for r in records]
-        ws.update(values=rows, range_name="A1")
+        rows = [headers]
+        for r in records:
+            row_vals = []
+            for h in headers:
+                val = r.get(h, "")
+                if name == "vehicles" and h == "licensePlate":
+                    val = safe_plate_text(val)
+                row_vals.append(str(val))
+            rows.append(row_vals)
+        ws.update(values=rows, range_name="A1", value_input_option="USER_ENTERED")
+        if name == "vehicles" and "licensePlate" in headers:
+            col_idx = headers.index("licensePlate") + 1
+            col_letter = gspread.utils.rowcol_to_a1(1, col_idx)[0]
+            ws.format(f"{col_letter}2:{col_letter}{max(2, len(rows))}", {"numberFormat": {"type": "TEXT"}})
         _load_gsheet_cached.clear()
     else:
         st.session_state.demo_db[name] = records
@@ -408,7 +446,7 @@ def render_voucher_print_html(voucher: dict, vehicle: dict, items: list) -> str:
         <p style="margin:10px 0 4px 0;"><b>I- ĐỀ XUẤT</b> <i>(Lái xe ghi)</i></p>
         <div class="grid2" style="padding-left:10px;">
             <div class="dotline">Họ và tên : <b>{voucher.get("driverName", "")}</b></div>
-            <div class="dotline">Số xe : <b>{vehicle.get("licensePlate", "")}</b></div>
+            <div class="dotline">Số xe : <b>{safe_plate_text(vehicle.get("licensePlate", ""))}</b></div>
             <div class="dotline">Đồng hồ km : <b>{fmt_num(voucher.get("odometer", 0))}</b></div>
             <div class="dotline">Hiệu/loại xe : <b>{brand_type}</b></div>
         </div>
@@ -506,7 +544,7 @@ if not USER["can_view"]:
 # 5. SIDEBAR MENU
 # ==============================================================================
 with st.sidebar:
-    st.markdown(f"### 🚗 AutoCare Fleet Pro")
+    st.markdown("### 🚗 AutoCare Fleet Pro")
     st.markdown(f"**{USER['name']}**  \n`{USER['email']}` • *{USER['role']}*")
     perms = []
     if USER["can_view"]: perms.append("Xem")
@@ -596,6 +634,14 @@ if choice == "📊 Tổng quan":
         seen.add(key)
         latest = get_latest_log(*key)
         v = get_vehicle(key[0])
+        if not v or v.get("status") == "Đã thanh lý":
+            continue
+        st_info = eval_status(latest, v)
+        if st_info["code"] == "overdue":
+            overdue.append((latest, v, st_info))
+        elif st_info["code"] == "soon":
+            soon.append((latest, v, st_info))
+
     exp_insp = []
     for v in active_v:
         insp_log = get_latest_log(v["id"], "c7_1_2")
@@ -619,7 +665,7 @@ if choice == "📊 Tổng quan":
         for l, v, s in combined:
             rows.append({
                 "Trạng thái": "🔴 " + s["label"] if s["code"] == "overdue" else "🟡 " + s["label"],
-                "Biển số": v["licensePlate"],
+                "Biển số": safe_plate_text(v["licensePlate"]),
                 "Loại xe": v["type"],
                 "Hạng mục": get_cat_name(l["categoryId"]),
                 "KM hiện tại": fmt_num(v["currentKm"]),
@@ -634,23 +680,30 @@ elif choice == "🚐 Đội xe (4–45 chỗ)":
     st.title("🚐 Quản lý Đội xe (4–45 chỗ)")
     if vehicles:
         df_v = pd.DataFrame([{
-            "BIỂN SỐ XE": v.get("licensePlate", ""),
-            "NHÃN HIỆU / DÒNG XE": v.get("brandModel", ""),
-            "SỐ KHUNG": v.get("vin", ""),
-            "SỐ MÁY": v.get("engineNo", ""),
+            "BIỂN SỐ XE": safe_plate_text(v.get("licensePlate", "")),
+            "NHÃN HIỆU / DÒNG XE": str(v.get("brandModel", "")),
+            "SỐ KHUNG": str(v.get("vin", "")),
+            "SỐ MÁY": str(v.get("engineNo", "")),
             "NGÀY MUA MỚI": fmt_date_vn(v.get("purchaseDate", "")),
             "NGÀY THANH LÝ": fmt_date_vn(v.get("disposalDate", "")) if v.get("disposalDate") else "",
-            "ĐỊNH MỨC NHIÊN LIỆU": v.get("fuelNorm", ""),
-            "Trạng thái": v.get("status", "Đang hoạt động"),
-            **{cf["label"]: json.loads(v.get("customFields") or "{}").get(cf["id"], "") for cf in custom_fields},
+            "ĐỊNH MỨC NHIÊN LIỆU": str(v.get("fuelNorm", "")),
+            "Trạng thái": str(v.get("status", "Đang hoạt động")),
+            **{cf["label"]: str(json.loads(v.get("customFields") or "{}").get(cf["id"], "")) for cf in custom_fields},
         } for v in vehicles])
-        st.dataframe(df_v, use_container_width=True, hide_index=True)
+        df_v["BIỂN SỐ XE"] = df_v["BIỂN SỐ XE"].astype(str)
+        st.dataframe(
+            df_v,
+            use_container_width=True,
+            hide_index=True,
+            column_config={"BIỂN SỐ XE": st.column_config.TextColumn("BIỂN SỐ XE")},
+        )
 
     # Cập nhật giá trị chỉ số mở rộng (droplist từ Danh mục) & định mức nhiên liệu cho xe hiện có
     if USER["can_edit"] and vehicles:
         with st.expander("✏️ Cập nhật nhanh thông tin & chỉ số mở rộng (chọn droplist từ Danh mục)", expanded=False):
-            sel_edit_plate = st.selectbox("Chọn xe cần cập nhật", [v["licensePlate"] for v in vehicles], key="edit_veh_sel")
-            ev = next(v for v in vehicles if v["licensePlate"] == sel_edit_plate)
+            plate_opts = [safe_plate_text(v["licensePlate"]) for v in vehicles]
+            sel_edit_plate = st.selectbox("Chọn xe cần cập nhật", plate_opts, key="edit_veh_sel")
+            ev = next(v for v in vehicles if safe_plate_text(v["licensePlate"]) == sel_edit_plate)
             ev_cf = json.loads(ev.get("customFields") or "{}")
             with st.form("edit_veh_cf_form"):
                 new_fuel = st.text_input("ĐỊNH MỨC NHIÊN LIỆU (VD: 10L/100km)", value=str(ev.get("fuelNorm", "")))
@@ -687,7 +740,7 @@ elif choice == "🚐 Đội xe (4–45 chỗ)":
             with st.form("add_vehicle_form"):
                 col_f1, col_f2 = st.columns(2)
                 with col_f1:
-                    plate = st.text_input("Biển số xe *").upper().strip()
+                    plate = safe_plate_text(st.text_input("Biển số xe *").upper())
                     vtype = st.selectbox("Loại xe / Số chỗ", ["4 chỗ", "7 chỗ", "16 chỗ", "29 chỗ", "45 chỗ"])
                     model = st.text_input("Nhãn hiệu / Dòng xe")
                     fuel_norm = st.text_input("Định mức nhiên liệu (VD: 10L/100km)")
@@ -763,7 +816,7 @@ elif choice == "🌳 Cây phụ tùng & Bảo dưỡng":
     if not vehicles:
         st.warning("Chưa có xe nào trong hệ thống.")
     else:
-        v_map = {f"{v['licensePlate']} — {v['type']} ({fmt_num(v['currentKm'])} km)": v for v in vehicles}
+        v_map = {f"{safe_plate_text(v['licensePlate'])} — {v['type']} ({fmt_num(v['currentKm'])} km)": v for v in vehicles}
         sel_v = v_map[st.selectbox("Chọn xe cần kiểm tra", list(v_map.keys()))]
         l1_list = [c for c in categories if int(c.get("level") or 0) == 1]
         for l1 in l1_list:
@@ -798,7 +851,7 @@ elif choice == "📝 Lập phiếu bảo dưỡng":
         st.warning("Chưa có xe để lập phiếu.")
         st.stop()
 
-    v_map = {f"{v['licensePlate']} ({v['type']})": v for v in vehicles}
+    v_map = {f"{safe_plate_text(v['licensePlate'])} ({v['type']})": v for v in vehicles}
     col1, col2, col3 = st.columns(3)
     with col1:
         sel_v = v_map[st.selectbox("Chọn xe *", list(v_map.keys()))]
@@ -820,7 +873,11 @@ elif choice == "📝 Lập phiếu bảo dưỡng":
     with c5:
         log_time = st.text_input("Giờ thực hiện", value=datetime.now().strftime("%H:%M"))
     with c6:
-        garage = st.text_input("Gara / Nơi thực hiện", placeholder="VD: Xưởng nội bộ, Gara ABC...")
+        garage_opts = get_catalog_options("Gara")
+        if garage_opts:
+            garage = st.selectbox("Gara / Nơi thực hiện (từ Danh mục)", [""] + garage_opts)
+        else:
+            garage = st.text_input("Gara / Nơi thực hiện", placeholder="VD: Xưởng nội bộ, Gara ABC...")
 
     voucher_no_preview = get_next_voucher_no(vouchers, str(log_date))
     st.info(f"🔢 Số hiệu phiếu dự kiến: **{voucher_no_preview}** (tự động tăng XXXX/YYYY)")
@@ -866,8 +923,9 @@ elif choice == "📝 Lập phiếu bảo dưỡng":
         })
 
     total_cost = sum(x["cost"] for x in collected_items)
+    plate_clean = safe_plate_text(sel_v["licensePlate"])
     auto_content = (
-        f"Bảo dưỡng / sửa chữa xe {sel_v['licensePlate']} tại KM {fmt_num(odo)}"
+        f"Bảo dưỡng / sửa chữa xe {plate_clean} tại KM {fmt_num(odo)}"
         + (f" tại {garage}" if garage else "")
         + ": " + ", ".join([f"{x['categoryName']} ({fmt_vnd(x['cost'])})" for x in collected_items])
         + f". Tổng chi phí: {fmt_vnd(total_cost)}."
@@ -922,7 +980,7 @@ elif choice == "📋 Lịch sử & In phiếu":
     if logs:
         df_l = pd.DataFrame([{
             "Số phiếu": l.get("voucherNo", "-"),
-            "Biển số": (get_vehicle(l["vehicleId"]) or {}).get("licensePlate", "-"),
+            "Biển số": safe_plate_text((get_vehicle(l["vehicleId"]) or {}).get("licensePlate", "-")),
             "Ngày": fmt_date_vn(l.get("date")),
             "Hạng mục": get_cat_name(l.get("categoryId")),
             "KM lúc làm": fmt_num(l.get("odometer")),
@@ -991,7 +1049,12 @@ elif choice == "⚙️ Cài đặt & Import/Export":
     }
     buf = BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        pd.DataFrame([sample_row]).to_excel(writer, sheet_name="DanhSachXe", index=False)
+        df_sample = pd.DataFrame([sample_row])
+        df_sample["BienSo"] = df_sample["BienSo"].astype(str)
+        df_sample.to_excel(writer, sheet_name="DanhSachXe", index=False)
+        ws_xl = writer.sheets["DanhSachXe"]
+        for cell in ws_xl["A"]:
+            cell.number_format = "@"
     st.download_button(
         label="⬇️ Tải file mẫu Excel (.xlsx)",
         data=buf.getvalue(),
@@ -1003,7 +1066,6 @@ elif choice == "⚙️ Cài đặt & Import/Export":
         uploaded_xlsx = st.file_uploader("📤 Import file Excel đã điền (sheet DanhSachXe)", type=["xlsx", "xls"])
         if uploaded_xlsx and st.button("Xác nhận Import dữ liệu", type="primary"):
             try:
-                # Ép dtype=str để các biển số dạng 50E... không bị Excel/Pandas hiểu nhầm thành số khoa học (inf)
                 df_imp = pd.read_excel(uploaded_xlsx, sheet_name="DanhSachXe", dtype=str).fillna("")
                 added = 0
                 added_cats = 0
@@ -1012,8 +1074,8 @@ elif choice == "⚙️ Cài đặt & Import/Export":
                     for c in catalogs
                 }
                 for _, r in df_imp.iterrows():
-                    plate = str(r.get("BienSo", "")).strip().upper()
-                    if not plate or plate.lower() in ("nan", "inf", "-inf") or any(str(v.get("licensePlate", "")).upper() == plate for v in vehicles):
+                    plate = safe_plate_text(r.get("BienSo", "")).upper()
+                    if not plate or any(safe_plate_text(v.get("licensePlate", "")).upper() == plate for v in vehicles):
                         continue
                     cf_map = {}
                     for cf in custom_fields:
@@ -1021,7 +1083,6 @@ elif choice == "⚙️ Cài đặt & Import/Export":
                         if lbl in df_imp.columns:
                             val = str(r.get(lbl, "")).strip()
                             cf_map[cf["id"]] = val
-                            # Tự động thêm giá trị mới vào đúng nhóm bên tab Danh mục (không trùng lặp)
                             cat_key = (lbl.strip().lower(), val.lower())
                             if val and val.lower() != "nan" and cat_key not in existing_cat_keys:
                                 catalogs.append({
@@ -1058,21 +1119,22 @@ elif choice == "⚙️ Cài đặt & Import/Export":
             except Exception as e:
                 st.error(f"Lỗi đọc file Excel: {e}")
 
-# ---------- 6.6B DANH MỤC (TÀI XẾ & CÁC DANH MỤC TÙY CHỈNH) ----------
+# ---------- 6.6B DANH MỤC (TÀI XẾ, GARA & CÁC DANH MỤC TÙY CHỈNH) ----------
 elif choice == "📚 Danh mục":
     st.title("📚 Quản lý Danh mục dùng chung")
-    st.caption("Quản lý Danh mục tài xế và tự tạo thêm các danh mục khác tương ứng với các chỉ số của xe.")
+    st.caption("Quản lý Danh mục tài xế, Gara và các danh mục khác tương ứng với các chỉ số của xe.")
 
-    existing_groups = list(dict.fromkeys([str(x.get("group", "")).strip() for x in catalogs if x.get("group")] + [cf["label"] for cf in custom_fields]))
-    if not existing_groups:
-        existing_groups = ["Tài xế"]
+    existing_groups = list(dict.fromkeys(
+        ["Tài xế", "Gara"]
+        + [str(x.get("group", "")).strip() for x in catalogs if x.get("group")]
+        + [cf["label"] for cf in custom_fields]
+    ))
     sel_group = st.selectbox("Chọn nhóm danh mục", existing_groups, key="cat_group_select")
 
     filtered_cats = [x for x in catalogs if str(x.get("group", "")).strip().lower() == sel_group.strip().lower()]
     if filtered_cats:
         st.dataframe(
             pd.DataFrame([{
-                "Mã": x.get("code", ""),
                 "Tên / Giá trị": x.get("name", ""),
                 "Ghi chú": x.get("note", ""),
             } for x in filtered_cats]),
@@ -1087,14 +1149,13 @@ elif choice == "📚 Danh mục":
         with col_c1:
             with st.expander(f"➕ Thêm mục mới vào '{sel_group}'", expanded=True):
                 with st.form("add_catalog_item_form", clear_on_submit=True):
-                    c_code = st.text_input("Mã (tùy chọn)", placeholder="VD: TX04")
                     c_name = st.text_input("Tên / Giá trị *")
-                    c_note = st.text_input("Ghi chú (SĐT, Hạng bằng, mô tả...)")
+                    c_note = st.text_input("Ghi chú (SĐT, Hạng bằng, địa chỉ gara...)")
                     if st.form_submit_button("Lưu vào danh mục", type="primary") and c_name.strip():
                         catalogs.append({
                             "id": "cat_" + uuid.uuid4().hex[:6],
                             "group": sel_group,
-                            "code": c_code.strip(),
+                            "code": "",
                             "name": c_name.strip(),
                             "note": c_note.strip(),
                         })
@@ -1104,7 +1165,7 @@ elif choice == "📚 Danh mục":
         with col_c2:
             with st.expander("🗂️ Tạo nhóm danh mục mới", expanded=False):
                 with st.form("add_new_catalog_group_form", clear_on_submit=True):
-                    new_grp = st.text_input("Tên nhóm danh mục mới (VD: Đơn vị quản lý, Định mức nhiên liệu...)")
+                    new_grp = st.text_input("Tên nhóm danh mục mới (VD: Đơn vị quản lý, Loại nhiên liệu...)")
                     first_val = st.text_input("Giá trị đầu tiên *")
                     if st.form_submit_button("Tạo nhóm mới") and new_grp.strip() and first_val.strip():
                         catalogs.append({
@@ -1123,7 +1184,7 @@ elif choice == "📚 Danh mục":
         with d1:
             if filtered_cats:
                 with st.expander(f"🗑️ Xóa mục thuộc '{sel_group}'", expanded=False):
-                    del_item_map = {f"{x.get('code', '')} - {x.get('name', '')}".strip(" -") + f" [{x.get('id', '')}]": x for x in filtered_cats}
+                    del_item_map = {f"{x.get('name', '')} [{x.get('id', '')}]": x for x in filtered_cats}
                     sel_del_item = st.selectbox("Chọn mục cần xóa", list(del_item_map.keys()), key="del_cat_item_sel")
                     if st.button("Xóa mục đã chọn", key="btn_del_cat_item"):
                         target_id = str(del_item_map[sel_del_item].get("id", ""))
@@ -1138,7 +1199,6 @@ elif choice == "📚 Danh mục":
                     grp_low = sel_group.strip().lower()
                     new_catalogs = [x for x in catalogs if str(x.get("group", "")).strip().lower() != grp_low]
                     save_table("catalogs", new_catalogs)
-                    # Đồng bộ xóa chỉ số mở rộng tương ứng bên tab Đội xe (nếu có)
                     new_cfs = [
                         cf for cf in custom_fields
                         if str(cf.get("label", "")).strip().lower() != grp_low
