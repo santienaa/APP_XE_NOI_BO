@@ -700,6 +700,37 @@ elif choice == "🚐 Đội xe (4–45 chỗ)":
         else:
             st.caption("🔒 Bạn không có quyền chỉnh sửa số KM.")
 
+    # Quản lý thêm/bớt chỉ số mở rộng cho xe (liên kết trực tiếp từ tab Danh mục)
+    if USER["can_edit"]:
+        with st.expander("🧩 Thêm / Bớt chỉ số mở rộng cho xe (lấy từ tab Danh mục)", expanded=False):
+            c_idx1, c_idx2 = st.columns(2)
+            with c_idx1:
+                cat_groups = list(dict.fromkeys([str(x.get("group", "")).strip() for x in catalogs if x.get("group")]))
+                existing_cf_labels = {str(cf.get("label", "")).strip().lower() for cf in custom_fields}
+                available_groups = [g for g in cat_groups if g.lower() not in existing_cf_labels]
+                if available_groups:
+                    with st.form("add_cf_from_catalog_form"):
+                        sel_grp_cf = st.selectbox("Chọn chỉ số (nhóm đã tạo bên Danh mục)", available_groups)
+                        cf_t = st.selectbox("Kiểu dữ liệu", ["text", "date", "number"])
+                        if st.form_submit_button("➕ Thêm chỉ số vào hồ sơ xe", type="primary"):
+                            custom_fields.append({"id": "cf_" + uuid.uuid4().hex[:6], "label": sel_grp_cf, "type": cf_t})
+                            save_table("custom_fields", custom_fields)
+                            st.success(f"Đã thêm chỉ số '{sel_grp_cf}' vào hồ sơ xe!")
+                            st.rerun()
+                else:
+                    st.info("Tất cả các nhóm bên **tab Danh mục** đều đã được gắn làm chỉ số xe. Hãy qua tab **📚 Danh mục** tạo nhóm mới trước.")
+            with c_idx2:
+                if custom_fields:
+                    st.markdown("**Các chỉ số mở rộng hiện có:**")
+                    del_cf_label = st.selectbox("Chọn chỉ số muốn bớt", [cf["label"] for cf in custom_fields], key="del_cf_veh_sel")
+                    if st.button("🗑️ Xóa chỉ số này", key="btn_del_cf_veh"):
+                        custom_fields = [cf for cf in custom_fields if cf["label"] != del_cf_label]
+                        save_table("custom_fields", custom_fields)
+                        st.success(f"Đã bớt chỉ số '{del_cf_label}' khỏi hồ sơ xe!")
+                        st.rerun()
+                else:
+                    st.caption("Chưa có chỉ số mở rộng nào.")
+
 # ---------- 6.3 CÂY PHỤ TÙNG ----------
 elif choice == "🌳 Cây phụ tùng & Bảo dưỡng":
     st.title("🌳 Cây phụ tùng 3 cấp & Theo dõi định mức")
@@ -1031,5 +1062,108 @@ elif choice == "📚 Danh mục":
                         save_table("catalogs", catalogs)
                         st.success(f"Đã tạo nhóm danh mục '{new_grp.strip()}'!")
                         st.rerun()
+
+        st.divider()
+        d1, d2 = st.columns(2)
+        with d1:
+            if filtered_cats:
+                with st.expander(f"🗑️ Xóa mục thuộc '{sel_group}'", expanded=False):
+                    del_item_map = {f"{x.get('code', '')} - {x.get('name', '')}".strip(" -"): x for x in filtered_cats}
+                    sel_del_item = st.selectbox("Chọn mục cần xóa", list(del_item_map.keys()), key="del_cat_item_sel")
+                    if st.button("Xóa mục đã chọn", key="btn_del_cat_item"):
+                        target_id = del_item_map[sel_del_item]["id"]
+                        catalogs = [x for x in catalogs if str(x.get("id")) != str(target_id)]
+                        save_table("catalogs", catalogs)
+                        st.success(f"Đã xóa '{sel_del_item}' khỏi danh mục {sel_group}!")
+                        st.rerun()
+        with d2:
+            with st.expander(f"⚠️ Xóa cả nhóm danh mục '{sel_group}'", expanded=False):
+                st.caption("Thao tác này sẽ xóa toàn bộ các mục nằm trong nhóm này.")
+                if st.button(f"Xóa nhóm '{sel_group}'", type="primary", key="btn_del_cat_grp"):
+                    catalogs = [x for x in catalogs if str(x.get("group", "")).strip() != sel_group]
+                    save_table("catalogs", catalogs)
+                    st.success(f"Đã xóa nhóm danh mục '{sel_group}'!")
+                    st.rerun()
     else:
         st.caption("🔒 Bạn chỉ có quyền xem danh mục.")
+
+# ---------- 6.7 QUẢN LÝ TÀI KHOẢN & PHÂN QUYỀN ----------
+elif choice == "👥 Quản lý tài khoản & Phân quyền":
+    st.title("👥 Quản lý tài khoản & Phân quyền")
+    if not USER["can_admin"]:
+        st.error("🔒 Chỉ tài khoản Admin mới có quyền truy cập mục này.")
+        st.stop()
+
+    if users_list:
+        df_u = pd.DataFrame([{
+            "Email": u.get("email", ""),
+            "Họ tên": u.get("name", ""),
+            "Vai trò": u.get("role", ""),
+            "Xem": "✅" if to_bool(u.get("can_view")) else "❌",
+            "Tạo": "✅" if to_bool(u.get("can_create")) else "❌",
+            "Sửa": "✅" if to_bool(u.get("can_edit")) else "❌",
+            "Admin": "✅" if to_bool(u.get("can_admin")) else "❌",
+            "Hoạt động": "🟢" if to_bool(u.get("active", "TRUE")) else "🔴",
+        } for u in users_list])
+        st.dataframe(df_u, use_container_width=True, hide_index=True)
+
+    c_u1, c_u2 = st.columns(2)
+    with c_u1:
+        with st.expander("➕ Thêm tài khoản mới", expanded=True):
+            with st.form("add_user_form"):
+                u_email = st.text_input("Email đăng nhập *").strip().lower()
+                u_name = st.text_input("Họ và tên *").strip()
+                u_pw = st.text_input("Mật khẩu khởi tạo *", type="password")
+                u_role = st.selectbox("Vai trò", ["Kỹ thuật", "Lái xe", "Chỉ xem", "Admin"])
+                p_view = st.checkbox("Quyền Xem", value=True)
+                p_create = st.checkbox("Quyền Tạo mới", value=True)
+                p_edit = st.checkbox("Quyền Điều chỉnh", value=(u_role in ("Kỹ thuật", "Admin")))
+                p_admin = st.checkbox("Quyền Admin (Quản trị tài khoản)", value=(u_role == "Admin"))
+                if st.form_submit_button("Tạo tài khoản", type="primary"):
+                    if not u_email or not u_name or not u_pw:
+                        st.error("Vui lòng nhập đầy đủ Email, Họ tên và Mật khẩu.")
+                    elif any(str(x.get("email", "")).strip().lower() == u_email for x in users_list):
+                        st.error("Email này đã tồn tại!")
+                    else:
+                        users_list.append({
+                            "email": u_email,
+                            "name": u_name,
+                            "password_hash": hash_pw(u_pw),
+                            "role": u_role,
+                            "can_view": "TRUE" if p_view else "FALSE",
+                            "can_create": "TRUE" if p_create else "FALSE",
+                            "can_edit": "TRUE" if p_edit else "FALSE",
+                            "can_admin": "TRUE" if p_admin else "FALSE",
+                            "active": "TRUE",
+                        })
+                        save_table("users", users_list)
+                        st.success(f"Đã tạo tài khoản {u_email}!")
+                        st.rerun()
+
+    with c_u2:
+        if users_list:
+            with st.expander("✏️ Cập nhật quyền / Khóa tài khoản", expanded=False):
+                sel_u_email = st.selectbox("Chọn tài khoản", [u.get("email", "") for u in users_list], key="edit_u_sel")
+                u_obj = next(u for u in users_list if u.get("email", "") == sel_u_email)
+                ed_view = st.checkbox("Xem", value=to_bool(u_obj.get("can_view")), key="ed_view")
+                ed_create = st.checkbox("Tạo", value=to_bool(u_obj.get("can_create")), key="ed_create")
+                ed_edit = st.checkbox("Sửa", value=to_bool(u_obj.get("can_edit")), key="ed_edit")
+                ed_admin = st.checkbox("Admin", value=to_bool(u_obj.get("can_admin")), key="ed_admin")
+                ed_active = st.checkbox("Đang hoạt động (bỏ tích để khóa)", value=to_bool(u_obj.get("active", "TRUE")), key="ed_active")
+                col_btn1, col_btn2 = st.columns(2)
+                with col_btn1:
+                    if st.button("💾 Lưu phân quyền", type="primary"):
+                        u_obj["can_view"] = "TRUE" if ed_view else "FALSE"
+                        u_obj["can_create"] = "TRUE" if ed_create else "FALSE"
+                        u_obj["can_edit"] = "TRUE" if ed_edit else "FALSE"
+                        u_obj["can_admin"] = "TRUE" if ed_admin else "FALSE"
+                        u_obj["active"] = "TRUE" if ed_active else "FALSE"
+                        save_table("users", users_list)
+                        st.success(f"Đã cập nhật phân quyền cho {sel_u_email}!")
+                        st.rerun()
+                with col_btn2:
+                    if sel_u_email != USER["email"] and st.button("🗑️ Xóa tài khoản"):
+                        users_list = [u for u in users_list if u.get("email", "") != sel_u_email]
+                        save_table("users", users_list)
+                        st.success(f"Đã xóa tài khoản {sel_u_email}!")
+                        st.rerun()
