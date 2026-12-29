@@ -644,61 +644,47 @@ elif choice == "🚐 Đội xe (4–45 chỗ)":
         } for v in vehicles])
         st.dataframe(df_v, use_container_width=True, hide_index=True)
 
-    col_a, col_b = st.columns(2)
-    with col_a:
-        if USER["can_create"]:
-            with st.expander("➕ Thêm xe mới", expanded=False):
-                with st.form("add_vehicle_form"):
+    if USER["can_create"]:
+        with st.expander("➕ Thêm xe mới", expanded=False):
+            with st.form("add_vehicle_form"):
+                col_f1, col_f2 = st.columns(2)
+                with col_f1:
                     plate = st.text_input("Biển số xe *").upper().strip()
                     vtype = st.selectbox("Loại xe / Số chỗ", ["4 chỗ", "7 chỗ", "16 chỗ", "29 chỗ", "45 chỗ"])
                     model = st.text_input("Nhãn hiệu / Dòng xe")
                     km = st.number_input("Số KM hiện tại", min_value=0, value=0)
+                with col_f2:
                     vin = st.text_input("Số khung (VIN)").upper().strip()
                     eng = st.text_input("Số máy").upper().strip()
                     p_date = st.date_input("Ngày mua mới", value=date.today())
                     i_date = st.date_input("Hạn đăng kiểm", value=date.today() + relativedelta(years=1))
-                    cf_vals = {}
-                    for cf in custom_fields:
-                        opts = get_catalog_options(cf["label"])
-                        if opts:
-                            cf_vals[cf["id"]] = st.selectbox(
-                                f"{cf['label']} (chọn từ Danh mục)",
-                                [""] + opts,
-                                key=f"new_cf_{cf['id']}",
-                            )
-                        elif cf["type"] == "date":
-                            cf_vals[cf["id"]] = str(st.date_input(cf["label"], value=date.today(), key=f"new_cf_{cf['id']}"))
-                        else:
-                            cf_vals[cf["id"]] = st.text_input(cf["label"], key=f"new_cf_{cf['id']}")
-                    if st.form_submit_button("Lưu xe mới", type="primary") and plate:
-                        vehicles.append({
-                            "id": "v_" + uuid.uuid4().hex[:8],
-                            "licensePlate": plate, "type": vtype, "brandModel": model,
-                            "vin": vin, "engineNo": eng, "currentKm": km,
-                            "purchaseDate": str(p_date), "disposalDate": "",
-                            "inspectionDue": str(i_date), "status": "Đang hoạt động",
-                            "customFields": json.dumps(cf_vals, ensure_ascii=False),
-                        })
-                        save_table("vehicles", vehicles)
-                        st.success(f"Đã thêm xe {plate}!")
-                        st.rerun()
-        else:
-            st.caption("🔒 Bạn không có quyền thêm xe mới.")
-
-    with col_b:
-        if USER["can_edit"] and vehicles:
-            with st.expander("⏱️ Cập nhật nhanh số KM", expanded=True):
-                sel_label = st.selectbox("Chọn xe", [f"{v['licensePlate']} ({v['type']})" for v in vehicles], key="km_sel")
-                idx = [f"{v['licensePlate']} ({v['type']})" for v in vehicles].index(sel_label)
-                v_sel = vehicles[idx]
-                new_km = st.number_input("Số KM mới", min_value=0, value=int(float(v_sel.get("currentKm") or 0)))
-                if st.button("Cập nhật KM", type="primary"):
-                    v_sel["currentKm"] = new_km
+                cf_vals = {}
+                for cf in custom_fields:
+                    opts = get_catalog_options(cf["label"])
+                    if opts:
+                        cf_vals[cf["id"]] = st.selectbox(
+                            f"{cf['label']} (chọn từ Danh mục)",
+                            [""] + opts,
+                            key=f"new_cf_{cf['id']}",
+                        )
+                    elif cf["type"] == "date":
+                        cf_vals[cf["id"]] = str(st.date_input(cf["label"], value=date.today(), key=f"new_cf_{cf['id']}"))
+                    else:
+                        cf_vals[cf["id"]] = st.text_input(cf["label"], key=f"new_cf_{cf['id']}")
+                if st.form_submit_button("Lưu xe mới", type="primary") and plate:
+                    vehicles.append({
+                        "id": "v_" + uuid.uuid4().hex[:8],
+                        "licensePlate": plate, "type": vtype, "brandModel": model,
+                        "vin": vin, "engineNo": eng, "currentKm": km,
+                        "purchaseDate": str(p_date), "disposalDate": "",
+                        "inspectionDue": str(i_date), "status": "Đang hoạt động",
+                        "customFields": json.dumps(cf_vals, ensure_ascii=False),
+                    })
                     save_table("vehicles", vehicles)
-                    st.success(f"Đã cập nhật {v_sel['licensePlate']} lên {fmt_num(new_km)} km!")
+                    st.success(f"Đã thêm xe {plate}!")
                     st.rerun()
-        else:
-            st.caption("🔒 Bạn không có quyền chỉnh sửa số KM.")
+    else:
+        st.caption("🔒 Bạn không có quyền thêm xe mới.")
 
     # Quản lý thêm/bớt chỉ số mở rộng cho xe (liên kết trực tiếp từ tab Danh mục)
     if USER["can_edit"]:
@@ -1010,10 +996,12 @@ elif choice == "📚 Danh mục":
     st.title("📚 Quản lý Danh mục dùng chung")
     st.caption("Quản lý Danh mục tài xế và tự tạo thêm các danh mục khác tương ứng với các chỉ số của xe.")
 
-    existing_groups = list(dict.fromkeys(["Tài xế"] + [str(x.get("group", "")).strip() for x in catalogs if x.get("group")] + [cf["label"] for cf in custom_fields]))
-    sel_group = st.selectbox("Chọn nhóm danh mục", existing_groups)
+    existing_groups = list(dict.fromkeys([str(x.get("group", "")).strip() for x in catalogs if x.get("group")] + [cf["label"] for cf in custom_fields]))
+    if not existing_groups:
+        existing_groups = ["Tài xế"]
+    sel_group = st.selectbox("Chọn nhóm danh mục", existing_groups, key="cat_group_select")
 
-    filtered_cats = [x for x in catalogs if str(x.get("group", "")).strip() == sel_group]
+    filtered_cats = [x for x in catalogs if str(x.get("group", "")).strip().lower() == sel_group.strip().lower()]
     if filtered_cats:
         st.dataframe(
             pd.DataFrame([{
@@ -1031,7 +1019,7 @@ elif choice == "📚 Danh mục":
         col_c1, col_c2 = st.columns(2)
         with col_c1:
             with st.expander(f"➕ Thêm mục mới vào '{sel_group}'", expanded=True):
-                with st.form("add_catalog_item_form"):
+                with st.form("add_catalog_item_form", clear_on_submit=True):
                     c_code = st.text_input("Mã (tùy chọn)", placeholder="VD: TX04")
                     c_name = st.text_input("Tên / Giá trị *")
                     c_note = st.text_input("Ghi chú (SĐT, Hạng bằng, mô tả...)")
@@ -1048,7 +1036,7 @@ elif choice == "📚 Danh mục":
                         st.rerun()
         with col_c2:
             with st.expander("🗂️ Tạo nhóm danh mục mới", expanded=False):
-                with st.form("add_new_catalog_group_form"):
+                with st.form("add_new_catalog_group_form", clear_on_submit=True):
                     new_grp = st.text_input("Tên nhóm danh mục mới (VD: Đơn vị quản lý, Định mức nhiên liệu...)")
                     first_val = st.text_input("Giá trị đầu tiên *")
                     if st.form_submit_button("Tạo nhóm mới") and new_grp.strip() and first_val.strip():
@@ -1068,21 +1056,30 @@ elif choice == "📚 Danh mục":
         with d1:
             if filtered_cats:
                 with st.expander(f"🗑️ Xóa mục thuộc '{sel_group}'", expanded=False):
-                    del_item_map = {f"{x.get('code', '')} - {x.get('name', '')}".strip(" -"): x for x in filtered_cats}
+                    del_item_map = {f"{x.get('code', '')} - {x.get('name', '')}".strip(" -") + f" [{x.get('id', '')}]": x for x in filtered_cats}
                     sel_del_item = st.selectbox("Chọn mục cần xóa", list(del_item_map.keys()), key="del_cat_item_sel")
                     if st.button("Xóa mục đã chọn", key="btn_del_cat_item"):
-                        target_id = del_item_map[sel_del_item]["id"]
-                        catalogs = [x for x in catalogs if str(x.get("id")) != str(target_id)]
-                        save_table("catalogs", catalogs)
-                        st.success(f"Đã xóa '{sel_del_item}' khỏi danh mục {sel_group}!")
+                        target_id = str(del_item_map[sel_del_item].get("id", ""))
+                        new_catalogs = [x for x in catalogs if str(x.get("id", "")) != target_id]
+                        save_table("catalogs", new_catalogs)
+                        st.success(f"Đã xóa mục khỏi danh mục {sel_group}!")
                         st.rerun()
         with d2:
             with st.expander(f"⚠️ Xóa cả nhóm danh mục '{sel_group}'", expanded=False):
-                st.caption("Thao tác này sẽ xóa toàn bộ các mục nằm trong nhóm này.")
+                st.caption("Khi xóa nhóm này, toàn bộ mục bên trong VÀ **chỉ số tương ứng bên tab Đội xe** sẽ bị xóa đồng bộ.")
                 if st.button(f"Xóa nhóm '{sel_group}'", type="primary", key="btn_del_cat_grp"):
-                    catalogs = [x for x in catalogs if str(x.get("group", "")).strip() != sel_group]
-                    save_table("catalogs", catalogs)
-                    st.success(f"Đã xóa nhóm danh mục '{sel_group}'!")
+                    grp_low = sel_group.strip().lower()
+                    new_catalogs = [x for x in catalogs if str(x.get("group", "")).strip().lower() != grp_low]
+                    save_table("catalogs", new_catalogs)
+                    # Đồng bộ xóa chỉ số mở rộng tương ứng bên tab Đội xe (nếu có)
+                    new_cfs = [
+                        cf for cf in custom_fields
+                        if str(cf.get("label", "")).strip().lower() != grp_low
+                        and grp_low not in str(cf.get("label", "")).strip().lower()
+                    ]
+                    if len(new_cfs) != len(custom_fields):
+                        save_table("custom_fields", new_cfs)
+                    st.success(f"Đã xóa nhóm danh mục '{sel_group}' và đồng bộ các chỉ số liên quan!")
                     st.rerun()
     else:
         st.caption("🔒 Bạn chỉ có quyền xem danh mục.")
