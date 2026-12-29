@@ -1003,31 +1003,57 @@ elif choice == "⚙️ Cài đặt & Import/Export":
         uploaded_xlsx = st.file_uploader("📤 Import file Excel đã điền (sheet DanhSachXe)", type=["xlsx", "xls"])
         if uploaded_xlsx and st.button("Xác nhận Import dữ liệu", type="primary"):
             try:
-                df_imp = pd.read_excel(uploaded_xlsx, sheet_name="DanhSachXe").fillna("")
+                # Ép dtype=str để các biển số dạng 50E... không bị Excel/Pandas hiểu nhầm thành số khoa học (inf)
+                df_imp = pd.read_excel(uploaded_xlsx, sheet_name="DanhSachXe", dtype=str).fillna("")
                 added = 0
+                added_cats = 0
+                existing_cat_keys = {
+                    (str(c.get("group", "")).strip().lower(), str(c.get("name", "")).strip().lower())
+                    for c in catalogs
+                }
                 for _, r in df_imp.iterrows():
                     plate = str(r.get("BienSo", "")).strip().upper()
-                    if not plate or any(str(v.get("licensePlate", "")).upper() == plate for v in vehicles):
+                    if not plate or plate.lower() in ("nan", "inf", "-inf") or any(str(v.get("licensePlate", "")).upper() == plate for v in vehicles):
                         continue
-                    cf_map = {cf["id"]: str(r.get(cf["label"], "")) for cf in custom_fields if cf["label"] in df_imp.columns}
+                    cf_map = {}
+                    for cf in custom_fields:
+                        lbl = cf["label"]
+                        if lbl in df_imp.columns:
+                            val = str(r.get(lbl, "")).strip()
+                            cf_map[cf["id"]] = val
+                            # Tự động thêm giá trị mới vào đúng nhóm bên tab Danh mục (không trùng lặp)
+                            cat_key = (lbl.strip().lower(), val.lower())
+                            if val and val.lower() != "nan" and cat_key not in existing_cat_keys:
+                                catalogs.append({
+                                    "id": "cat_" + uuid.uuid4().hex[:6],
+                                    "group": lbl.strip(),
+                                    "code": "",
+                                    "name": val,
+                                    "note": "Tự đồng bộ từ Import Excel",
+                                })
+                                existing_cat_keys.add(cat_key)
+                                added_cats += 1
+                    km_raw = str(r.get("SoKM", "0")).replace(",", "").strip()
                     vehicles.append({
                         "id": "v_" + uuid.uuid4().hex[:8],
                         "licensePlate": plate,
-                        "type": str(r.get("LoaiXe", "7 chỗ")),
-                        "brandModel": str(r.get("DongXe", "")),
-                        "vin": str(r.get("SoKhung", "")).upper(),
-                        "engineNo": str(r.get("SoMay", "")).upper(),
-                        "currentKm": int(float(r.get("SoKM") or 0)),
-                        "purchaseDate": str(r.get("NgayMua", ""))[:10],
-                        "disposalDate": str(r.get("NgayThanhLy", ""))[:10],
-                        "inspectionDue": str(r.get("HanDangKiem", ""))[:10],
-                        "fuelNorm": str(r.get("DinhMucNhienLieu", "")),
-                        "status": str(r.get("TrangThai", "Đang hoạt động")) or "Đang hoạt động",
+                        "type": str(r.get("LoaiXe", "7 chỗ")).strip(),
+                        "brandModel": str(r.get("DongXe", "")).strip(),
+                        "vin": str(r.get("SoKhung", "")).strip().upper(),
+                        "engineNo": str(r.get("SoMay", "")).strip().upper(),
+                        "currentKm": int(float(km_raw)) if km_raw else 0,
+                        "purchaseDate": str(r.get("NgayMua", "")).strip()[:10],
+                        "disposalDate": str(r.get("NgayThanhLy", "")).strip()[:10],
+                        "inspectionDue": str(r.get("HanDangKiem", "")).strip()[:10],
+                        "fuelNorm": str(r.get("DinhMucNhienLieu", "")).strip(),
+                        "status": str(r.get("TrangThai", "Đang hoạt động")).strip() or "Đang hoạt động",
                         "customFields": json.dumps(cf_map, ensure_ascii=False),
                     })
                     added += 1
                 save_table("vehicles", vehicles)
-                st.success(f"✅ Đã import thành công {added} xe mới (bao gồm đầy đủ chỉ số tùy chỉnh)!")
+                if added_cats > 0:
+                    save_table("catalogs", catalogs)
+                st.success(f"✅ Đã import thành công {added} xe mới và tự động bổ sung {added_cats} mục mới vào tab Danh mục!")
                 st.rerun()
             except Exception as e:
                 st.error(f"Lỗi đọc file Excel: {e}")
